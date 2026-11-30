@@ -4,6 +4,8 @@ All notable changes to `@yawlabs/fetch-mcp` are documented here. This project us
 
 ## [Unreleased]
 
+## [0.8.9] — 2026-11-29
+
 ### Changed
 - **The oam floor moves from 0.20.2 to 0.22.0, the latest oam release, so the `fetch-mcp` launcher no longer runs the server on oam 0.20.2-0.21.1.** Verified on oam 0.22.0: a full MCP handshake listing all 15 tools through the launcher with `FETCH_MCP_RUNTIME=oam FETCH_MCP_SANDBOX=1` and with the launcher itself hosted by `oam run`, plus the real-oam lane (`FETCH_MCP_TEST_OAM`), which still gets a `content-encoding: zstd` reply decoded as on Node. A port-scoped `--allow-net=127.0.0.1:<port>` grant was re-measured on 0.22.0 as admitting that port only (another port on the host is refused with `ERR_ACCESS_DENIED`), and a bare host grant as admitting every port. oam 0.22.0's `fetch` follows undici 8.12.4 (`h2` offered by ALPN, `accept-encoding: br, gzip, deflate, zstd` over https); none of its node-26 removals (`util.is*`, `url.parse()` now warning, the zlib streams' `bytesRead`) is used by the server or its dependencies. Run `oam self-update`.
 - `undici` moves to `^8.14.0` and `fast-xml-parser` to `^5.12.1`. undici 8.13.x-8.14.0 brings fixes on the paths the server uses: a request is no longer sent on a connection verified for another servername, HTTP/1 sockets are destroyed on error, idle sockets past their keep-alive timeout are not reused, and requests aborted before dispatch or while waiting for a connection are rejected. Its Node floor is still 22.19.0, so `NODE_MIN` and `engines.node` are unchanged. `npm audit` reports 0 vulnerabilities.
