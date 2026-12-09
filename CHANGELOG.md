@@ -4,6 +4,10 @@ All notable changes to `@yawlabs/fetch-mcp` are documented here. This project us
 
 ## [Unreleased]
 
+### Internal
+- `release.sh` now checks that the whole `MCP_REGISTRY_TOKEN` value is a well-formed classic PAT (`ghp_` followed by letters and digits), not just that it starts with `ghp_`. A bare `ghp_` or a token with a trailing carriage return (an `export` line saved with Windows line endings in `~/.bash_profile`) used to pass pre-flight and then fail at the MCP Registry login, after npm and the GitHub release had shipped. It is now refused in pre-flight with a message that names the likely cause, and an unset token's message notes that `~/.bash_profile` is read by login shells only. Release tooling only.
+- `release.sh` passes the token to `mcp-publisher login github` in the `MCP_GITHUB_TOKEN` environment variable instead of on the command line (`-token`), so the PAT no longer appears in the process list during the login. Release tooling only.
+
 ## [0.8.9] — 2026-11-29
 
 ### Changed
