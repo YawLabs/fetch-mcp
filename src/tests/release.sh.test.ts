@@ -918,7 +918,9 @@ describe("step 7 mcp-publisher pin", () => {
     expect(source).toMatch(/MP_SIDECAR="\$\{MP\}\.sha256"/);
     expect(source).toMatch(/\[ "\$\(sed -n 's\/\^tarball=\/\/p' "\$MP_SIDECAR"\)" = "\$MP_SHA256" \]/);
     expect(source).toMatch(/\[ "\$\(sed -n 's\/\^binary=\/\/p' "\$MP_SIDECAR"\)" = "\$\(mp_sha256 "\$MP"\)" \]/);
-    expect(source).toMatch(/printf 'tarball=%s\\nbinary=%s\\n' "\$MP_SHA256" "\$\(mp_sha256 "\$MP"\)" > "\$MP_SIDECAR"/);
+    expect(source).toMatch(
+      /printf 'tarball=%s\\nbinary=%s\\n' "\$MP_SHA256" "\$\(mp_sha256 "\$MP"\)" > "\$MP_SIDECAR"/,
+    );
     // The sidecar is written only after the tarball hash check.
     expect(source.indexOf('if [ "$MP_GOT_SHA" != "$MP_SHA256" ]; then')).toBeLessThan(
       source.indexOf('> "$MP_SIDECAR"'),
@@ -958,7 +960,9 @@ describe("resume after the push", { timeout: GIT_SPAWN_TIMEOUT_MS }, () => {
   // containing HEAD is required, and step 4 pushes nothing.
   it("a resume whose tag is already on origin at HEAD needs only origin/main to contain HEAD, and skips the push", () => {
     const body = extractFunction("assert_up_to_date_with_origin");
-    expect(body).toMatch(/if release_tag_pushed_at_head; then\n {4}if ! git merge-base --is-ancestor HEAD origin\/main; then/);
+    expect(body).toMatch(
+      /if release_tag_pushed_at_head; then\n {4}if ! git merge-base --is-ancestor HEAD origin\/main; then/,
+    );
     expect(body.indexOf("release_tag_pushed_at_head")).toBeLessThan(
       body.indexOf("git merge-base --is-ancestor origin/main HEAD"),
     );
