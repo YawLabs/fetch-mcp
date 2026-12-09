@@ -297,11 +297,14 @@ fi
 # an org namespace gets a 403. So the classic PAT with read:org it is. The
 # registry started refusing gho_ on 2026-12-06 (GHSA-gffq-g4jm-4rph, upstream
 # 37538c7 "Tighten GitHub token validation").
+#
+# The WHOLE value must be ghp_ plus alphanumerics, not just start with ghp_:
+# a `ghp_*` prefix match also passed a bare "ghp_" and a token carrying a
+# trailing CR (an `export` line saved with CRLF endings in ~/.bash_profile),
+# both of which the registry then refuses at step 7 -- after npm and the
+# GitHub release have shipped, which is exactly what pre-flight exists to stop.
 registry_token_accepted() {
-  case "$1" in
-    ghp_*) return 0 ;;
-    *) return 1 ;;
-  esac
+  [[ "$1" =~ ^ghp_[A-Za-z0-9]+$ ]]
 }
 
 # Checked HERE, in pre-flight, so a credential the registry will refuse stops
@@ -317,13 +320,19 @@ registry_token_accepted() {
 # Sets MCP_REGISTRY_LOGIN_TOKEN; MCP_REGISTRY_TOKEN itself is never rewritten.
 resolve_registry_auth() {
   MCP_REGISTRY_LOGIN_TOKEN="${MCP_REGISTRY_TOKEN:-}"
-  local routes="Publishing io.github.YawLabs/* needs 'mcp-publisher login github --token <classic PAT with the read:org scope>': set MCP_REGISTRY_TOKEN to a classic personal access token (ghp_) with read:org, owned by a YawLabs org Owner. The interactive 'mcp-publisher login github' cannot read org roles, and a gho_ token from 'gh auth token' is refused."
+  local routes="Publishing io.github.YawLabs/* needs a classic personal access token (ghp_) with read:org, owned by a YawLabs org Owner, in MCP_REGISTRY_TOKEN (this script hands it to 'mcp-publisher login github' as MCP_GITHUB_TOKEN). The interactive 'mcp-publisher login github' cannot read org roles, and a gho_ token from 'gh auth token' is refused."
   if [ -z "$MCP_REGISTRY_LOGIN_TOKEN" ]; then
-    fail "MCP_REGISTRY_TOKEN is unset. ${routes}"
+    # The usual cause is not a missing token but a shell that never read it:
+    # an export in ~/.bash_profile reaches LOGIN shells only, so a release run
+    # from a non-login or agent shell sees the variable unset.
+    fail "MCP_REGISTRY_TOKEN is unset. If it is exported in ~/.bash_profile, that file is read by login shells only: run this from a fresh login shell (or 'source ~/.bash_profile' first). ${routes}"
   fi
   if ! registry_token_accepted "$MCP_REGISTRY_LOGIN_TOKEN"; then
-    local kind="an unrecognized"
     # Only a short lowercase prefix is ever printed -- never the token itself.
+    if [[ "$MCP_REGISTRY_LOGIN_TOKEN" == ghp_* ]]; then
+      fail "MCP_REGISTRY_TOKEN starts with ghp_ but is not a well-formed classic PAT: it is empty after the prefix or holds a character a PAT never has -- most often a trailing CR from an 'export' line saved with Windows (CRLF) line endings, or stray whitespace. Re-save the line with LF endings and open a fresh shell. ${routes}"
+    fi
+    local kind="an unrecognized"
     [[ "$MCP_REGISTRY_LOGIN_TOKEN" =~ ^([a-z]{2,4}|github_pat)_ ]] && kind="a ${BASH_REMATCH[1]}_"
     fail "MCP_REGISTRY_TOKEN is ${kind} token, not a classic PAT (ghp_). ${routes}"
   fi
@@ -857,17 +866,26 @@ else
   fi
 
   # OIDC auth (used by the old release.yml) only works inside Actions; locally
-  # we use a GitHub PAT via `login github -token <PAT>`. At login the registry
-  # reads the org roles this token can see, and grants io.github.YawLabs/* only
+  # we use a GitHub PAT, handed to `login github` in MCP_GITHUB_TOKEN (see
+  # below). At login the registry reads the org roles this token can see, and grants io.github.YawLabs/* only
   # to a YawLabs org Owner (read:org lets it read them; so do repo, user,
   # write:org and admin:org). It enforces the grant only at publish: a token
   # that cannot read the roles still logs in, and the publish gets a 403.
   #
   # MCP_REGISTRY_TOKEN is checked again here, at the step boundary, by the
   # same resolve_registry_auth pre-flight ran: a classic PAT (ghp_) or a stop.
-  # The token is never echoed or logged (the login's stdout goes to /dev/null).
+  # The token goes in through MCP_GITHUB_TOKEN, scoped to this one command,
+  # not on the command line: `login github --help` (v1.8.23) lists only -token
+  # and -registry, but cmd/publisher/auth/github-at.go (v1.3.6 onward, still
+  # v1.8.23) reads os.Getenv("MCP_GITHUB_TOKEN") when -token is empty and then
+  # skips the interactive device flow (whose session could not publish an org
+  # namespace). An earlier revision passed -token, which put the PAT in the
+  # process list for the second the login ran. It is never echoed or logged
+  # here either (the login's stdout goes to /dev/null). The prefix assignment
+  # reaches mcp-publisher through mcp_bounded (a function): bash exports it to
+  # the commands the function runs, and -- not in POSIX mode -- drops it after.
   resolve_registry_auth
-  mcp_bounded "$MP" login github -token "$MCP_REGISTRY_LOGIN_TOKEN" >/dev/null \
+  MCP_GITHUB_TOKEN="$MCP_REGISTRY_LOGIN_TOKEN" mcp_bounded "$MP" login github >/dev/null \
     || mcp_login_fail "mcp-publisher login failed -- its output is above. A 401 there is the registry refusing the token exchange: MCP_REGISTRY_TOKEN is invalid, expired or revoked, though the registry answers 401 when GitHub's own API fails too. A 429, a 5xx or a connection error is the registry or the network. npm + GitHub release succeeded: retry the step (re-run the script) once the cause is fixed."
   # Up to four attempts, 30 s, 60 s, then 90 s apart, and ONLY for the
   # shape waiting cures. The npm gate above reads npm from THIS machine's
@@ -981,7 +999,7 @@ else
     # before its 504 arrives, so the waits plus four slow attempts can outlast
     # the token the login above issued -- and an expired token is a 401 that
     # fails the step.
-    mcp_bounded "$MP" login github -token "$MCP_REGISTRY_LOGIN_TOKEN" >/dev/null \
+    MCP_GITHUB_TOKEN="$MCP_REGISTRY_LOGIN_TOKEN" mcp_bounded "$MP" login github >/dev/null \
       || warn "mcp-publisher login refresh failed -- the next attempt may be refused as unauthorized"
     MCP_ATTEMPT=$((MCP_ATTEMPT + 1))
   done

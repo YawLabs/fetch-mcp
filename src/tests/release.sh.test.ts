@@ -629,7 +629,7 @@ describe("step 7 MCP Registry publish retry", { timeout: BASH_BLOCK_TIMEOUT_MS }
   });
 
   // The step's first login, as release.sh writes it.
-  const LOGIN_START = '  mcp_bounded "$MP" login github -token "$MCP_REGISTRY_LOGIN_TOKEN" >/dev/null \\';
+  const LOGIN_START = '  MCP_GITHUB_TOKEN="$MCP_REGISTRY_LOGIN_TOKEN" mcp_bounded "$MP" login github >/dev/null \\';
   const sourceLines = source.split("\n");
   const LOGIN_END = sourceLines[sourceLines.indexOf(LOGIN_START) + 1] ?? "";
   if (!LOGIN_END.startsWith('    || mcp_login_fail "')) {
@@ -674,6 +674,53 @@ describe("step 7 MCP Registry publish retry", { timeout: BASH_BLOCK_TIMEOUT_MS }
     expect(r.out).not.toContain("did not answer");
     // The registry checks namespace rights only at publish.
     expect(r.out).not.toContain("read:org");
+  });
+
+  it("hands the token to a real mcp-publisher process in MCP_GITHUB_TOKEN, never in argv, and drops it after", () => {
+    // A stand-in mcp-publisher SCRIPT (a real process, run by release.sh's own
+    // mcp_bounded through a coreutils timeout when one is on PATH), so the
+    // VAR=value prefix on a function call is measured as bash actually
+    // exports it. It reports on stderr: the logins' stdout goes to /dev/null.
+    const dir = mkdtempSync(join(tmpdir(), "release-sh-mp-"));
+    const mp = join(dir, "mcp-publisher").split("\\").join("/");
+    writeFileSync(
+      mp,
+      [
+        "#!/bin/bash",
+        'echo "ARGV: $*" >&2',
+        // biome-ignore lint/suspicious/noTemplateCurlyInString: bash parameter expansion for the stub, not a JS template
+        'if [ "${MCP_GITHUB_TOKEN-}" = "ghp_fixture0123" ]; then echo "ENV: set" >&2; else echo "ENV: unset" >&2; fi',
+        "exit 0",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+    const RETRY_START = '    MCP_GITHUB_TOKEN="$MCP_REGISTRY_LOGIN_TOKEN" mcp_bounded "$MP" login github >/dev/null \\';
+    const retryLine = sourceLines.indexOf(RETRY_START);
+    expect(retryLine, "the retry login is gone or reworded").toBeGreaterThan(-1);
+    const RETRY = sourceLines.slice(retryLine, retryLine + 2).join("\n");
+    try {
+      const r = runBash(
+        [
+          HELPER_STUBS,
+          TIME_LIMIT,
+          `MP='${mp}'`,
+          "MCP_REGISTRY_LOGIN_TOKEN=ghp_fixture0123",
+          "unset MCP_GITHUB_TOKEN",
+          LOGIN,
+          RETRY,
+          // biome-ignore lint/suspicious/noTemplateCurlyInString: bash parameter expansion, not a JS template
+          'echo "AFTER: ${MCP_GITHUB_TOKEN-unset}"',
+        ].join("\n"),
+      );
+      const out = r.stdout + r.stderr;
+      expect(r.status).toBe(0);
+      expect(out.match(/^ARGV: login github$/gm)).toHaveLength(2);
+      expect(out.match(/^ENV: set$/gm)).toHaveLength(2);
+      expect(out).not.toContain("ghp_fixture0123");
+      expect(out).toContain("AFTER: unset");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   // Failures no wait cures: each must stop on the first attempt.
@@ -739,7 +786,10 @@ describe("MCP Registry credential", () => {
     expect(source.indexOf("resolve_registry_auth() {"), "called before it is defined").toBeLessThan(preflight);
     expect(preflight, "resolved after step 1").toBeLessThan(source.indexOf('step 1 "Lint'));
     expect(source).toMatch(/if ! registry_token_accepted "\$MCP_REGISTRY_LOGIN_TOKEN"; then/);
-    expect(source).toMatch(/^ {4}ghp_\*\) return 0 ;;$/m);
+    // The WHOLE value is matched, not just its prefix: a `ghp_*` glob passed a
+    // bare "ghp_" and a CRLF-saved token's trailing CR, both refused at step 7.
+    expect(source).toMatch(/^ {2}\[\[ "\$1" =~ \^ghp_\[A-Za-z0-9\]\+\$ \]\]$/m);
+    expect(source).not.toMatch(/ghp_\*\) return 0/);
     // Re-resolved at step 7 (house rule: re-read at each step boundary).
     const step7 = source.indexOf('step 7 "Publish to MCP Registry"');
     expect(source.indexOf("\n  resolve_registry_auth\n", step7), "step 7 does not re-resolve").toBeGreaterThan(step7);
@@ -747,10 +797,17 @@ describe("MCP Registry credential", () => {
     expect(source).not.toMatch(/=\$\(gh auth token/);
     expect(source).not.toMatch(/MCP_REGISTRY_TOKEN:=/);
     expect(source).not.toMatch(/^\s*MCP_REGISTRY_TOKEN=/m);
-    // Every login, first and on retry, uses the checked token.
-    const logins = [...source.matchAll(/"\$MP" login github[^\n]*/g)].map((m) => m[0]);
+    // Every login, first and on retry, uses the checked token -- handed over in
+    // MCP_GITHUB_TOKEN (mcp-publisher reads it when -token is empty), never on
+    // the command line, where it would show in the process list.
+    const logins = [...source.matchAll(/^[^\n]*"\$MP" login github[^\n]*/gm)].map((m) => m[0]);
     expect(logins).toHaveLength(2);
-    for (const login of logins) expect(login).toMatch(/login github -token "\$MCP_REGISTRY_LOGIN_TOKEN"/);
+    for (const login of logins) {
+      expect(login).toMatch(
+        /^\s*MCP_GITHUB_TOKEN="\$MCP_REGISTRY_LOGIN_TOKEN" mcp_bounded "\$MP" login github >\/dev\/null \\$/,
+      );
+      expect(login).not.toMatch(/-token/);
+    }
   });
 
   const RESOLVE = ["registry_token_accepted", "resolve_registry_auth"].map(extractFunction).join("\n");
@@ -779,7 +836,46 @@ describe("MCP Registry credential", () => {
     const r = resolveWith(undefined);
     expect(r.status).toBe(1);
     expect(r.out).toContain("FAIL: MCP_REGISTRY_TOKEN is unset.");
+    // The usual cause: an export in ~/.bash_profile that a non-login shell never read.
+    expect(r.out).toContain("that file is read by login shells only");
+    // The route text no longer tells anyone to put the token on the command line.
+    expect(r.out).not.toContain("--token");
     expect(r.out).not.toContain("RESOLVED");
+  });
+
+  // A `ghp_*` prefix match passed all three, and the registry refused them at
+  // step 7, after npm and the GitHub release had shipped.
+  it.each([
+    ["a bare ghp_ prefix", "ghp_"],
+    ["a trailing CR (an export line saved with CRLF endings)", "ghp_secretpart123\r"],
+    ["trailing whitespace", "ghp_secretpart123 "],
+  ])("refuses a ghp_ token with %s, naming the likely cause", (_name, token) => {
+    const r = resolveWith(token);
+    expect(r.status).toBe(1);
+    expect(r.out).toContain("FAIL: MCP_REGISTRY_TOKEN starts with ghp_ but is not a well-formed classic PAT");
+    expect(r.out).toContain("trailing CR");
+    expect(r.out).not.toContain("secretpart");
+    expect(r.out).not.toContain("RESOLVED");
+  });
+
+  it("registry_token_accepted matches the whole value", () => {
+    // The CR token is built in a variable OUTSIDE any $( ): Git for Windows
+    // bash drops a \r written inside a command substitution's text, which
+    // would quietly test the CR-free token instead.
+    const r = runBash(
+      [
+        extractFunction("registry_token_accepted"),
+        'check() { if registry_token_accepted "$1"; then echo "$2=yes"; else echo "$2=no"; fi; }',
+        "CR_TOK=$'ghp_abc\\r'",
+        'check "$CR_TOK" cr',
+        "check ghp_ bare",
+        "check 'ghp_abc ' space",
+        "check ghp_abc123 ok",
+        "check gho_abc123 gho",
+      ].join("\n"),
+    );
+    expect(r.status).toBe(0);
+    expect(r.stdout.split("\n").filter(Boolean)).toEqual(["cr=no", "bare=no", "space=no", "ok=yes", "gho=no"]);
   });
 
   it.each([
