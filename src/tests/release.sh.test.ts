@@ -629,7 +629,7 @@ describe("step 7 MCP Registry publish retry", { timeout: BASH_BLOCK_TIMEOUT_MS }
   });
 
   // The step's first login, as release.sh writes it.
-  const LOGIN_START = '  mcp_bounded "$MP" login github -token "$MCP_REGISTRY_TOKEN" >/dev/null \\';
+  const LOGIN_START = '  mcp_bounded "$MP" login github -token "$MCP_REGISTRY_LOGIN_TOKEN" >/dev/null \\';
   const sourceLines = source.split("\n");
   const LOGIN_END = sourceLines[sourceLines.indexOf(LOGIN_START) + 1] ?? "";
   if (!LOGIN_END.startsWith('    || mcp_login_fail "')) {
@@ -637,9 +637,14 @@ describe("step 7 MCP Registry publish retry", { timeout: BASH_BLOCK_TIMEOUT_MS }
   }
   const LOGIN = extractBlock(LOGIN_START, LOGIN_END);
   function runLogin(reply: string): { out: string; status: number | null } {
-    const body = [HELPER_STUBS, MP_STUB, TIME_LIMIT, "MCP_REGISTRY_TOKEN=fixture", LOGIN, 'echo "LOGGED_IN"'].join(
-      "\n",
-    );
+    const body = [
+      HELPER_STUBS,
+      MP_STUB,
+      TIME_LIMIT,
+      "MCP_REGISTRY_LOGIN_TOKEN=fixture",
+      LOGIN,
+      'echo "LOGGED_IN"',
+    ].join("\n");
     const r = runBash(body, { env: { MP_RESPONSES_TEXT: reply } });
     return { out: r.stdout + r.stderr, status: r.status };
   }
@@ -719,5 +724,73 @@ describe("step 7 MCP Registry publish retry", { timeout: BASH_BLOCK_TIMEOUT_MS }
     expect(r.calls).toBe(4);
     expect(r.sleeps).toEqual(["30", "60", "90"]);
     expect(r.out).toContain(FAIL_LINE);
+  });
+});
+
+describe("MCP Registry credential", () => {
+  it("must be a classic PAT, checked in pre-flight and again at step 7", () => {
+    // Since 2026-12-06 (GHSA-gffq-g4jm-4rph) the registry answers gh's gho_
+    // OAuth token with 401 "This type of token is not accepted" -- and the old
+    // `gh auth token` fallback found that out at step 7, after npm and the
+    // GitHub release. The interactive device-flow login cannot publish an org
+    // namespace (403), so a classic PAT in MCP_REGISTRY_TOKEN is the one route.
+    const preflight = source.indexOf("if [ -f server.json ]; then\n  resolve_registry_auth\n");
+    expect(preflight, "pre-flight no longer resolves the registry credential").toBeGreaterThanOrEqual(0);
+    expect(source.indexOf("resolve_registry_auth() {"), "called before it is defined").toBeLessThan(preflight);
+    expect(preflight, "resolved after step 1").toBeLessThan(source.indexOf('step 1 "Lint'));
+    expect(source).toMatch(/if ! registry_token_accepted "\$MCP_REGISTRY_LOGIN_TOKEN"; then/);
+    expect(source).toMatch(/^ {4}ghp_\*\) return 0 ;;$/m);
+    // Re-resolved at step 7 (house rule: re-read at each step boundary).
+    const step7 = source.indexOf('step 7 "Publish to MCP Registry"');
+    expect(source.indexOf("\n  resolve_registry_auth\n", step7), "step 7 does not re-resolve").toBeGreaterThan(step7);
+    // No gh-token fallback: it yields a refused credential.
+    expect(source).not.toMatch(/=\$\(gh auth token/);
+    expect(source).not.toMatch(/MCP_REGISTRY_TOKEN:=/);
+    expect(source).not.toMatch(/^\s*MCP_REGISTRY_TOKEN=/m);
+    // Every login, first and on retry, uses the checked token.
+    const logins = [...source.matchAll(/"\$MP" login github[^\n]*/g)].map((m) => m[0]);
+    expect(logins).toHaveLength(2);
+    for (const login of logins) expect(login).toMatch(/login github -token "\$MCP_REGISTRY_LOGIN_TOKEN"/);
+  });
+
+  const RESOLVE = ["registry_token_accepted", "resolve_registry_auth"].map(extractFunction).join("\n");
+  function resolveWith(token: string | undefined): { out: string; status: number | null } {
+    const env: Record<string, string> = {};
+    if (token !== undefined) env.MCP_REGISTRY_TOKEN = token;
+    const body = [
+      HELPER_STUBS,
+      RESOLVE,
+      "unset MCP_REGISTRY_LOGIN_TOKEN",
+      token === undefined ? "unset MCP_REGISTRY_TOKEN" : "",
+      "resolve_registry_auth",
+      'if [ "$MCP_REGISTRY_LOGIN_TOKEN" = "$MCP_REGISTRY_TOKEN" ]; then echo "RESOLVED same"; else echo "RESOLVED differs"; fi',
+    ].join("\n");
+    const r = runBash(body, { env });
+    return { out: r.stdout + r.stderr, status: r.status };
+  }
+
+  it("accepts a classic PAT and hands it on as MCP_REGISTRY_LOGIN_TOKEN", () => {
+    const r = resolveWith("ghp_fixture0123456789");
+    expect(r.status).toBe(0);
+    expect(r.out).toContain("RESOLVED same");
+  });
+
+  it("stops when MCP_REGISTRY_TOKEN is unset", () => {
+    const r = resolveWith(undefined);
+    expect(r.status).toBe(1);
+    expect(r.out).toContain("FAIL: MCP_REGISTRY_TOKEN is unset.");
+    expect(r.out).not.toContain("RESOLVED");
+  });
+
+  it.each([
+    ["gho_secretpart123", "a gho_ token"],
+    ["github_pat_secretpart123", "a github_pat_ token"],
+    ["not-a-token-secretpart123", "an unrecognized token"],
+  ])("refuses %s, naming only its prefix", (token, kind) => {
+    const r = resolveWith(token);
+    expect(r.status).toBe(1);
+    expect(r.out).toContain(`FAIL: MCP_REGISTRY_TOKEN is ${kind}, not a classic PAT (ghp_).`);
+    expect(r.out).not.toContain("secretpart");
+    expect(r.out).not.toContain("RESOLVED");
   });
 });

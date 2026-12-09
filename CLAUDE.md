@@ -87,7 +87,7 @@ The script runs eight steps. Each is idempotent, so after an interruption re-run
 4. Commit `vX.Y.Z`, create an annotated tag, `git push origin main --follow-tags`. This direct push, and the `v*` tag creation, go through the org-admin ruleset bypass; the output shows "Bypassed rule violations" for both refs. It is the only sanctioned bypass.
 5. `npm publish`, with EOTP retry.
 6. GitHub release. Its notes are the CHANGELOG section for the version (passed by file), so the `[Unreleased]` block is what people read on the release page.
-7. Smoke test (below), then MCP Registry publish via `mcp-publisher` (token: `MCP_REGISTRY_TOKEN`, else `gh auth token`).
+7. Smoke test (below), then MCP Registry publish via `mcp-publisher` (token: `MCP_REGISTRY_TOKEN`, required: a classic PAT (`ghp_`) with `read:org`, owned by a YawLabs org Owner; pre-flight and step 7 both refuse anything else. There is no `gh auth token` fallback: the registry refuses gh's `gho_` OAuth token, and the interactive device-flow login cannot publish an org namespace).
 8. Verify: the npm version, `package.json` and the git tag. Mismatches only warn.
 
 **Auth:** an npm automation token in `~/.npmrc`; pre-flight aborts if `npm whoami` fails. Never `npm login --auth-type=web` -- it overwrites the automation token with a 2FA-bound session and the next publish EOTPs. The tag lands in step 4, before publish, so a tag is not proof of registry presence; check `curl -s -o /dev/null -w '%{http_code}' https://registry.npmjs.org/@yawlabs%2Ffetch-mcp/X.Y.Z` (200 = published; `npm view` reads the packument, which Cloudflare caches for up to 5 min after a publish).
