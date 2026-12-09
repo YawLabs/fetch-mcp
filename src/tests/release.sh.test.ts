@@ -890,3 +890,74 @@ describe("MCP Registry credential", () => {
     expect(r.out).not.toContain("RESOLVED");
   });
 });
+
+describe("step 7 mcp-publisher pin", () => {
+  it("pins mcp-publisher 1.8.23 and verifies its tarball against an embedded hash per platform", () => {
+    expect(source).toMatch(/^ {2}MCP_PUBLISHER_VERSION=1\.8\.23$/m);
+    expect(source).not.toContain("registry/releases/latest");
+    expect(source).toMatch(
+      /"https:\/\/github\.com\/modelcontextprotocol\/registry\/releases\/download\/v\$\{MCP_PUBLISHER_VERSION\}\/mcp-publisher_\$\{OS\}_\$\{ARCH\}\.tar\.gz"/,
+    );
+    // The official v1.8.23 tarball hashes, all six platforms.
+    const hashes = Object.fromEntries(
+      [...source.matchAll(/^ {4}([a-z]+_[a-z0-9]+)\) +MP_SHA256=([0-9a-f]+) ;;$/gm)].map((m) => [m[1], m[2]]),
+    );
+    expect(hashes).toEqual({
+      darwin_amd64: "6f322f40c026617fa52d12fc759a180cb39a1b5faa4f6952d214985cb5dbb734",
+      darwin_arm64: "8de65360d7f6334132f71418459eed525932f57f664bfaf1b9923b9df35c3a00",
+      linux_amd64: "d338561760933e87af6dfce4673b0b9e76d2bb7b954f8d090a9285a77a2d449c",
+      linux_arm64: "e51a5525015dafba9ec38a5a2efc624b9a224c0a5f6263332656b6e7ed53edf8",
+      windows_amd64: "69addf31645af2fb8f2ca488efb5176237441f4b18e36f4fd55f9520a8980bcc",
+      windows_arm64: "fb9ca557dcdcf13936b50f1ad06049c728d26c0682d99ce1ffc186bdcb2bbdd6",
+    });
+    // An unknown platform fails closed unless MCP_PUBLISHER names a binary.
+    expect(source).toMatch(/^ {4}\*\) MP_SHA256="" ;;$/m);
+    expect(source).toMatch(
+      /else\n {4}\[ -n "\$MP_SHA256" \] \|\| fail "No pinned mcp-publisher checksum for \$\{OS\}\/\$\{ARCH\} -- set MCP_PUBLISHER/,
+    );
+    // A mismatch refuses before anything is extracted.
+    const check = source.indexOf('if [ "$MP_GOT_SHA" != "$MP_SHA256" ]; then');
+    expect(check).toBeGreaterThan(0);
+    expect(check).toBeLessThan(source.indexOf('tar xzf "$MP_TMP/mp.tar.gz"'));
+    expect(source).toContain("refusing to install it");
+    // Cached or fresh, the binary must report the pinned version.
+    expect(source).toMatch(/\*"mcp-publisher \$\{MCP_PUBLISHER_VERSION\} "\*\) ;;/);
+  });
+
+  it("reuses a cached mcp-publisher only at an os/arch path with a sidecar naming the pinned hash", () => {
+    expect(source).toMatch(/MP="\$HOME\/\.local\/bin\/mcp-publisher-v\$\{MCP_PUBLISHER_VERSION\}-\$\{OS\}_\$\{ARCH\}"/);
+    expect(source).toMatch(/MP_SIDECAR="\$\{MP\}\.sha256"/);
+    expect(source).toMatch(/\[ "\$\(sed -n 's\/\^tarball=\/\/p' "\$MP_SIDECAR"\)" = "\$MP_SHA256" \]/);
+    expect(source).toMatch(/\[ "\$\(sed -n 's\/\^binary=\/\/p' "\$MP_SIDECAR"\)" = "\$\(mp_sha256 "\$MP"\)" \]/);
+    expect(source).toMatch(/printf 'tarball=%s\\nbinary=%s\\n' "\$MP_SHA256" "\$\(mp_sha256 "\$MP"\)" > "\$MP_SIDECAR"/);
+    // The sidecar is written only after the tarball hash check.
+    expect(source.indexOf('if [ "$MP_GOT_SHA" != "$MP_SHA256" ]; then')).toBeLessThan(
+      source.indexOf('> "$MP_SIDECAR"'),
+    );
+    // Windows arch comes from the environment: x64 Git Bash on ARM64 says x86_64.
+    expect(source).not.toMatch(/^\s*ARCH=\$\(uname -m/m);
+    expect(source).toMatch(/ARCH=\$\(mcp_publisher_arch "\$OS" "\$\(uname -m\)" "\$\{PROCESSOR_ARCHITEW6432:-\}"/);
+  });
+
+  // Args: os, uname -m, PROCESSOR_ARCHITEW6432, PROCESSOR_ARCHITECTURE,
+  // PROCESSOR_IDENTIFIER.
+  it.each([
+    [
+      "Git Bash under x64 emulation on ARM64",
+      ["windows", "x86_64", "", "AMD64", "ARMv8 (64-bit) Family 8 Model 1"],
+      "arm64",
+    ],
+    ["native ARM64 Windows", ["windows", "x86_64", "", "ARM64", "ARMv8 (64-bit)"], "arm64"],
+    ["WOW64 on ARM64", ["windows", "i686", "ARM64", "x86", "ARMv8 (64-bit)"], "arm64"],
+    ["x64 Windows", ["windows", "x86_64", "", "AMD64", "Intel64 Family 6 Model 154"], "amd64"],
+    ["linux aarch64", ["linux", "aarch64", "", "", ""], "arm64"],
+    ["linux x86_64", ["linux", "x86_64", "", "", ""], "amd64"],
+    ["darwin arm64", ["darwin", "arm64", "", "", ""], "arm64"],
+    ["darwin x86_64", ["darwin", "x86_64", "", "", ""], "amd64"],
+  ])("mcp_publisher_arch: %s", (_label, args, expected) => {
+    const quoted = args.map((a) => `'${a}'`).join(" ");
+    const r = runBash([extractFunction("mcp_publisher_arch"), `mcp_publisher_arch ${quoted}`].join("\n"));
+    expect(r.status).toBe(0);
+    expect(r.stdout.trim()).toBe(expected);
+  });
+});
