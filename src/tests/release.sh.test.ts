@@ -961,3 +961,96 @@ describe("step 7 mcp-publisher pin", () => {
     expect(r.stdout.trim()).toBe(expected);
   });
 });
+
+describe("resume after the push", { timeout: GIT_SPAWN_TIMEOUT_MS }, () => {
+  // A resume after the push: origin/main moving past the release commit made
+  // HEAD fail to contain it, and pulling moved HEAD off the tag, so the resume
+  // could not run at all. With v$VERSION on origin at HEAD, only origin/main
+  // containing HEAD is required, and step 4 pushes nothing.
+  it("a resume whose tag is already on origin at HEAD needs only origin/main to contain HEAD, and skips the push", () => {
+    const body = extractFunction("assert_up_to_date_with_origin");
+    expect(body).toMatch(/if release_tag_pushed_at_head; then\n {4}if ! git merge-base --is-ancestor HEAD origin\/main; then/);
+    expect(body.indexOf("release_tag_pushed_at_head")).toBeLessThan(
+      body.indexOf("git merge-base --is-ancestor origin/main HEAD"),
+    );
+    const tagCheck = extractFunction("release_tag_pushed_at_head");
+    expect(tagCheck).toMatch(/git ls-remote --tags origin "refs\/tags\/v\$\{VERSION\}"/);
+    expect(tagCheck).toMatch(/\[ "\$\(git rev-parse "v\$\{VERSION\}\^\{commit\}"\)" = "\$\(git rev-parse HEAD\)" \]/);
+    // Pre-flight runs the check, before step 1.
+    const call = source.search(/\n\s*assert_up_to_date_with_origin\n/);
+    expect(call).toBeGreaterThan(source.indexOf("assert_up_to_date_with_origin() {"));
+    expect(call).toBeLessThan(source.indexOf('step 1 "Lint + typecheck"'));
+    // Step 4 re-reads both conditions and skips the push.
+    const step4 = source.indexOf('step 4 "Commit, tag, and push"');
+    const skip = source
+      .slice(step4)
+      .search(
+        /if release_tag_pushed_at_head && git merge-base --is-ancestor HEAD origin\/main; then\n\s*info "[^"]*nothing to push"/,
+      );
+    expect(skip).toBeGreaterThan(0);
+    expect(step4 + skip).toBeLessThan(source.indexOf("git push origin main --follow-tags", step4));
+  });
+
+  const GIT_SETUP = [
+    'cd "$SCRATCH"',
+    "git init -q --bare -b main origin.git",
+    "git init -q -b main work && cd work",
+    "git config user.email t@example.com && git config user.name t && git config commit.gpgsign false && git config tag.gpgsign false",
+    "git remote add origin ../origin.git",
+    "git commit -q --allow-empty -m one",
+    "VERSION=1.0.0",
+  ];
+
+  function inScratch(lines: string[]): { stdout: string; status: number | null } {
+    const dir = mkdtempSync(join(tmpdir(), "fetch-mcp-resume-")).split("\\").join("/");
+    try {
+      const fns = ["release_tag_pushed_at_head", "assert_up_to_date_with_origin"].map(extractFunction).join("\n");
+      const r = runBash([HELPER_STUBS, fns, ...GIT_SETUP, ...lines].join("\n"), { env: { SCRATCH: dir } });
+      return { stdout: r.stdout, status: r.status };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  // The same check, run in bash against a scratch clone and its bare origin.
+  it("release_tag_pushed_at_head is true only for a pushed tag, the same object on origin, naming HEAD", () => {
+    const r = inScratch([
+      "git tag -a v1.0.0 -m v1.0.0",
+      "release_tag_pushed_at_head && echo pushed-before || echo unpushed",
+      "git push -q origin main --follow-tags",
+      "release_tag_pushed_at_head && echo pushed || echo unpushed-after",
+      "git commit -q --allow-empty -m two",
+      "release_tag_pushed_at_head && echo still-at-head || echo moved",
+      "git checkout -q --detach v1.0.0",
+      "git tag -d v1.0.0 >/dev/null && git tag -a v1.0.0 -m other",
+      "release_tag_pushed_at_head && echo same-object || echo other-object",
+      "VERSION=2.0.0",
+      "release_tag_pushed_at_head && echo has-2 || echo no-2",
+    ]);
+    expect(r.status).toBe(0);
+    expect(r.stdout.trim().split(/\r?\n/)).toEqual(["unpushed", "pushed", "moved", "other-object", "no-2"]);
+  });
+
+  it("assert_up_to_date_with_origin lets a pushed release resume after origin/main moved on, and stops a behind main", () => {
+    const resumed = inScratch([
+      "git tag -a v1.0.0 -m v1.0.0",
+      "git push -q origin main --follow-tags",
+      // Someone else lands a commit on main after the release push.
+      "git clone -q -b main ../origin.git ../other && (cd ../other && git -c user.email=t@example.com -c user.name=t commit -q --allow-empty -m later && git push -q origin main)",
+      "assert_up_to_date_with_origin",
+      'echo "RESUME_OK"',
+    ]);
+    expect(resumed.stdout).toContain("RESUME_OK");
+    expect(resumed.status).toBe(0);
+
+    const behind = inScratch([
+      "git push -q origin main",
+      "git clone -q -b main ../origin.git ../other && (cd ../other && git -c user.email=t@example.com -c user.name=t commit -q --allow-empty -m later && git push -q origin main)",
+      "assert_up_to_date_with_origin",
+      'echo "NOT_REACHED"',
+    ]);
+    expect(behind.status).toBe(1);
+    expect(behind.stdout).toContain("FAIL: HEAD does not contain origin/main");
+    expect(behind.stdout).not.toContain("NOT_REACHED");
+  });
+});

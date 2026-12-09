@@ -357,6 +357,43 @@ if [ -f server.json ]; then
   info "MCP Registry: MCP_REGISTRY_TOKEN is a classic PAT"
 fi
 
+# True when this release's push already happened: v$VERSION exists locally
+# and on origin, as the same tag object, and names HEAD. Reads git and origin
+# on every call, never a cached answer. Called only in conditions (set -e does
+# not apply there).
+release_tag_pushed_at_head() {
+  git rev-parse -q --verify "refs/tags/v${VERSION}" >/dev/null || return 1
+  [ "$(git rev-parse "v${VERSION}^{commit}")" = "$(git rev-parse HEAD)" ] || return 1
+  local origin_tag_sha
+  origin_tag_sha=$(git ls-remote --tags origin "refs/tags/v${VERSION}" 2>/dev/null | awk '{print $1}' || true)
+  [ -n "$origin_tag_sha" ] && [ "$origin_tag_sha" = "$(git rev-parse "refs/tags/v${VERSION}")" ]
+}
+
+# HEAD must contain origin/main before anything is committed or tagged:
+# otherwise step 4's push is refused as a non-fast-forward AFTER the bump
+# commit and tag exist locally, leaving both to unwind before the re-run.
+# Fetched fresh on every call (the same `origin` remote step 4 pushes to).
+#
+# The exception is a resume whose push already happened
+# (release_tag_pushed_at_head). Nothing will be pushed then (step 4 skips the
+# push), so origin/main moving on past the release commit is harmless -- and
+# requiring HEAD to contain it would make the resume impossible, since pulling
+# moves HEAD off the tag. That case only requires origin/main to contain HEAD,
+# i.e. the release commit really landed on main.
+assert_up_to_date_with_origin() {
+  git fetch --quiet origin main \
+    || fail "git fetch origin main failed -- cannot confirm HEAD contains origin/main. Fix remote access and re-run."
+  if release_tag_pushed_at_head; then
+    if ! git merge-base --is-ancestor HEAD origin/main; then
+      fail "v${VERSION} is on origin at HEAD ($(git rev-parse --short HEAD)), but origin/main ($(git rev-parse --short origin/main)) does not contain that commit -- the release commit never landed on main. Resolve that before re-running."
+    fi
+    return 0
+  fi
+  if ! git merge-base --is-ancestor origin/main HEAD; then
+    fail "HEAD does not contain origin/main ($(git rev-parse --short origin/main)) -- local main is behind or diverged. Pull/rebase first, then re-run."
+  fi
+}
+
 CURRENT_VERSION=$(node -p "require('./package.json').version")
 RESUMING=false
 if [ "$CURRENT_VERSION" = "$VERSION" ]; then
@@ -367,6 +404,10 @@ else
     [ -z "$(git status --porcelain)" ] || fail "Working directory not clean -- commit or stash changes first"
   fi
   info "Current: v${CURRENT_VERSION} -> v${VERSION}"
+fi
+
+if [ "$IS_CI" != "true" ]; then
+  assert_up_to_date_with_origin
 fi
 
 if [ "$IS_CI" != "true" ] && [ "$RESUMING" != "true" ]; then
@@ -495,8 +536,18 @@ else
     fi
   fi
 
-  git push origin main --follow-tags
-  info "Pushed to origin"
+  # Re-read here, not carried over from the pre-flight check: a resume whose
+  # tag and commit are already on origin pushes nothing -- with origin/main
+  # moved on past the release commit, `git push origin main` would be refused
+  # as a non-fast-forward.
+  git fetch --quiet origin main \
+    || fail "git fetch origin main failed -- cannot tell whether v${VERSION} still needs pushing. Fix remote access and re-run."
+  if release_tag_pushed_at_head && git merge-base --is-ancestor HEAD origin/main; then
+    info "v${VERSION} and its commit are already on origin -- nothing to push"
+  else
+    git push origin main --follow-tags
+    info "Pushed to origin"
+  fi
 fi
 
 # True when npm itself serves @yawlabs/fetch-mcp@${VERSION}: a 200 from the
