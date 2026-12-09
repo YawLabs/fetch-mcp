@@ -203,15 +203,10 @@ describe("release prompt block", () => {
   beforeEach(() => {
     // The outer if through its closing fi, anchored on text: fixed line
     // numbers silently sliced the wrong lines once anything above them moved.
-    promptBlock = extractBlock('if [ "$IS_CI" != "true" ] && [ "$RESUMING" != "true" ]; then', "fi");
+    promptBlock = extractBlock('if [ "$RESUMING" != "true" ]; then', "fi");
   });
 
-  function runPromptBlock(
-    stdin: string,
-    isTerminal: boolean,
-    opts: { isCi?: boolean; resuming?: boolean } = {},
-  ): string {
-    const isCi = opts.isCi ?? false;
+  function runPromptBlock(stdin: string, isTerminal: boolean, opts: { resuming?: boolean } = {}): string {
     const resuming = opts.resuming ?? false;
     // bash's `[[ -t 0 ]]` is a special builtin and cannot be stubbed. The
     // portable workaround: rewrite the script's `[ -t 0 ]` to read a flag
@@ -223,7 +218,7 @@ describe("release prompt block", () => {
       .replace(/step 1 "Lint \+ typecheck"/, "echo STEP_RAN")
       .replace(/info "Non-interactive shell -- proceeding without confirmation"/, "echo INFO_RAN")
       .replace(/if \[ -t 0 \]; then/, `if [ "${isTerminal ? "0" : "1"}" = "0" ]; then`);
-    return runBash(`IS_CI=${isCi}\nRESUMING=${resuming}\nVERSION=0.0.1\n${stubbed}`, { stdin }).stdout;
+    return runBash(`RESUMING=${resuming}\nVERSION=0.0.1\n${stubbed}`, { stdin }).stdout;
   }
 
   it("prints the Non-interactive shell message when stdin is not a tty", () => {
@@ -243,12 +238,6 @@ describe("release prompt block", () => {
     expect(out).not.toContain("Aborted.");
     expect(out).toContain("STEP_RAN");
     expect(out).not.toContain("INFO_RAN");
-  });
-
-  it("skips the entire block in CI mode (IS_CI=true)", () => {
-    const out = runPromptBlock("", false, { isCi: true });
-    expect(out).not.toContain("INFO_RAN");
-    expect(out).not.toContain("STEP_RAN");
   });
 
   it("skips the entire block when resuming an interrupted release", () => {
@@ -1052,5 +1041,21 @@ describe("resume after the push", { timeout: GIT_SPAWN_TIMEOUT_MS }, () => {
     expect(behind.status).toBe(1);
     expect(behind.stdout).toContain("FAIL: HEAD does not contain origin/main");
     expect(behind.stdout).not.toContain("NOT_REACHED");
+  });
+});
+
+describe("no CI mode", () => {
+  // Releases run end-to-end from the workstation; there is no CI mode to hand
+  // a publish off to, and none of its dead branches should come back.
+  it("has no IS_CI, release.yml hand-off, GITHUB_REF_NAME version or --provenance publish", () => {
+    expect(source).not.toMatch(/IS_CI|release\.yml|GITHUB_REF_NAME|NODE_AUTH_TOKEN|--provenance|gh run (list|watch)/);
+    expect(source).not.toMatch(/github actions|oidc/i);
+    // The npm session step 5 publishes with is always required in pre-flight.
+    expect(source).toMatch(/^WHOAMI=\$\(npm whoami 2>&1\) \|\| fail "npm is not authenticated/m);
+  });
+
+  it("stage-release-asset.mjs writes no GitHub Actions step output", () => {
+    const stage = readFileSync(resolve(REPO_ROOT, "scripts", "stage-release-asset.mjs"), "utf-8");
+    expect(stage).not.toContain("GITHUB_OUTPUT");
   });
 });

@@ -44,7 +44,3 @@ writeFileSync(outSha, `${hex}  ${assetName}\n`);
 
 console.log(`asset:  ${outAsset}`);
 console.log(`sha256: ${hex}`);
-// Surfaced as a step output in CI (GITHUB_OUTPUT) for downstream jobs.
-if (process.env.GITHUB_OUTPUT) {
-  writeFileSync(process.env.GITHUB_OUTPUT, `asset=${assetName}\nsha256=${hex}\n`, { flag: 'a' });
-}

@@ -92,7 +92,7 @@ The script runs eight steps. Each is idempotent, so after an interruption re-run
 
 **Auth:** an npm automation token in `~/.npmrc`; pre-flight aborts if `npm whoami` fails. Never `npm login --auth-type=web` -- it overwrites the automation token with a 2FA-bound session and the next publish EOTPs. The tag lands in step 4, before publish, so a tag is not proof of registry presence; check `curl -s -o /dev/null -w '%{http_code}' https://registry.npmjs.org/@yawlabs%2Ffetch-mcp/X.Y.Z` (200 = published; `npm view` reads the packument, which Cloudflare caches for up to 5 min after a publish).
 
-`release.sh` still carries a `CI=true` mode and a hand-off-to-`release.yml` branch from the Actions era. Both stay dormant while no workflow exists.
+`release.sh` has no CI mode: the Actions-era `CI=true` path, the hand-off to `release.yml` and the `--provenance` publish were removed. Every step runs from the workstation.
 
 **Smoke test:** step 7 installs the just-published version with `npx` from a temp dir (retrying 60 times 10 s apart -- ~10 min of sleeps plus each npx run -- while the registry propagates), runs it with `--version`, and fails the release unless the output equals the version. It catches packaging regressions: a missing bin shebang, a bad `"files"` entry, broken tsup output. It depends on the argument handling in `src/index.ts` (Launch-critical #9).
 

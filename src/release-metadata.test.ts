@@ -88,8 +88,8 @@ describe("release.sh MCP Registry calls", () => {
   // token: mcp_login_fail says so, where a bare fail would blame the token.
   it("fails a first login through mcp_login_fail", () => {
     expect(releaseSh).toMatch(/^mcp_login_fail\(\) \{$/m);
-    expect(releaseSh).toMatch(/mcp_login_fail "mcp-publisher (OIDC )?login failed/);
-    expect(releaseSh).not.toMatch(/\bfail "mcp-publisher (OIDC )?login failed/);
+    expect(releaseSh).toMatch(/mcp_login_fail "mcp-publisher login failed/);
+    expect(releaseSh).not.toMatch(/\bfail "mcp-publisher login failed/);
     // The registry decides the namespace grant at login but refuses only at
     // publish, so a login failure that names a token scope blames something
     // that cannot cause it.
