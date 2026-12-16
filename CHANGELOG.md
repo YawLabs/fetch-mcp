@@ -4,6 +4,8 @@ All notable changes to `@yawlabs/fetch-mcp` are documented here. This project us
 
 ## [Unreleased]
 
+## [0.8.10] — 2026-12-16
+
 ### Changed
 - **The oam floor moves from 0.22.0 to 0.25.0, the latest oam release, so the `fetch-mcp` launcher no longer runs the server on oam 0.22.0-0.24.0.** oam 0.25.0 is a package-manager release: every changed hunk in `crates/oam_cli/src/main.rs` between v0.24.0 and v0.25.0 is in the package commands (lockfile and registry writes, `install`/`add`/`update`, the `.npmrc` key report) plus the `oam_pkg` / registry-client / `.npmrc` / `oam_explain` rework; `oam run`, `oam compile`, `oam check`, the Node-flag tables and `oam self-update` are unchanged. This server uses none of the package commands and never reads `.npmrc`, so nothing on the launcher's path (sandbox flags, node handoff, discovery) changed for it. Run `oam self-update`.
 
