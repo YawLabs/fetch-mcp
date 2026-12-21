@@ -1,0 +1,28 @@
+{
+  // Declaration emit for the published package.
+  //
+  // tsup's own `dts` step cannot run here. Measured on tsup 9.0.0 with
+  // typescript 7.1.2 (2026-12-20): `dts: true` refuses with "rollup-plugin-dts
+  // requires the TypeScript compiler API. The installed typescript@7.1.2 does
+  // not provide it, and the `@typescript/typescript6` fallback is not
+  // installed". TypeScript 7 does not ship the compiler API, so `tsc` itself
+  // emits the declarations instead -- the same shape ssh-mcp, caddy-mcp and
+  // ansible-mcp use on TS 7.
+  //
+  // This config exists only to narrow `include` to the shipped sources. The
+  // root tsconfig covers `src` wholesale, which is right for typechecking but
+  // would publish declarations for every test file into dist/.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "emitDeclarationOnly": true,
+    "declaration": true,
+    // No declaration maps in the published package: they point back at src/*.ts,
+    // which `files` does not ship, so every map would dangle for consumers.
+    "declarationMap": false,
+    "sourceMap": false,
+    "outDir": "dist"
+  },
+  "include": ["src"],
+  "exclude": ["node_modules", "dist", "src/tests", "src/**/*.test.ts"]
+}
