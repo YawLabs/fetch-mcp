@@ -4,6 +4,8 @@ All notable changes to `@yawlabs/fetch-mcp` are documented here. This project us
 
 ## [Unreleased]
 
+## [0.8.13] — 2026-12-23
+
 ### Changed
 - **The oam floor is now 0.29.0** (`OAM_MIN` in `bin/fetch-mcp.mjs`), the latest
   oam release. 0.29.0 changes no runtime behavior: the v0.28.0..v0.29.0 diff is
