@@ -23,6 +23,9 @@ All notable changes to `@yawlabs/fetch-mcp` are documented here. This project us
   change. 1.2.13's changes are the gateway's own oam floor moving to 0.29.0 plus
   re-measured 0.29.0 notes: nothing in the server-repo contract changes.
 
+### Internal
+- **Two timing-sensitive cases in `src/tests/markdown.test.ts` are resized so they no longer sit on a limit; no production limit, budget or `src/` code changed.** The v0.8.13 `release.sh` run failed step 2 on `one synchronous step per event-loop turn > settles a call aborted at 100 ms...`: the 4 MiB `prePage` step (0.77-0.84 s of thread CPU alone) went past the 4 s `MAX_TURNDOWN_MS` step cap during the release and returned the step-cap error where the test expects the output cap. Reproduced here with the heap ~70% full (a 4 MiB step hit the step cap on the first try); the fixture is now 1.5 MiB, which meets the same output cap and takes 0.31-0.38 s of thread CPU (0.47-0.53 s under the same heap pressure), ten times inside the cap. And `stops one 8 MiB text node's escape near its budget` set a 250 ms budget on a conversion that costs 235-297 ms of thread CPU, so it returned markdown instead of the budget error on some runs; the budget is now 100 ms (the chunked escape is stopped at 94-110 ms, an unchunked single replace is only checked after running 1,053 ms).
+
 ## [0.8.12] — 2026-12-21
 
 ### Changed

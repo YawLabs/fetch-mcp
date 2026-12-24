@@ -694,13 +694,19 @@ describe("htmlToMarkdown -- Turndown phase bounds", CPU_CLOCKED, () => {
   // ran their synchronous steps back to back, so the stall was the sum (two
   // 6 MiB pages of this shape: 3.2-4.4 s, vs 1.5-2.2 s alone; a 100 ms abort
   // timer fired at 4.1 s, after the call it was meant to cancel had converted).
-  // The pages here are 4 MiB: a 6 MiB step takes 1.7-2.0 s of this thread's
+  // The pages here are 1.5 MiB: a 6 MiB step takes 1.7-2.0 s of this thread's
   // CPU time, half of MAX_TURNDOWN_MS, and a step stopped at that cap ends in
-  // another error. A 4 MiB step takes 1.1-1.4 s and meets the same output cap.
+  // another error. A 4 MiB step measured 0.77-0.84 s of CPU time alone, and
+  // still went past the 4 s step cap during a release run beside other builds
+  // on the machine (measured inflation of thread CPU time under heavy machine
+  // load: 1.3-2.3x), so the test saw the step-cap error where it expects the
+  // output cap. A 1.5 MiB step takes 0.31-0.38 s of this thread's CPU time
+  // and meets the same output cap (>1.25 MiB does; 1 MiB meets the work cap
+  // instead), ten times inside the step cap.
   describe("one synchronous step per event-loop turn", () => {
-    const fourMiB = 4 * 1024 * 1024;
+    const onePointFiveMiB = 1.5 * 1024 * 1024;
     const preHead = `${"<blockquote>".repeat(20)}<pre>`;
-    const prePage = preHead + "aaa\n".repeat(Math.floor((fourMiB - preHead.length) / 4));
+    const prePage = preHead + "aaa\n".repeat(Math.floor((onePointFiveMiB - preHead.length) / 4));
 
     /** Runs the calls together, recording the longest timer gap and how many timer ticks fell between settles. */
     async function together(calls: Array<() => Promise<{ markdown: string } | { error: string }>>) {
@@ -724,7 +730,7 @@ describe("htmlToMarkdown -- Turndown phase bounds", CPU_CLOCKED, () => {
       }
     }
 
-    it("runs two coincident 4 MiB steps on separate turns: the stall is one step's, not the sum", async () => {
+    it("runs two coincident 1.5 MiB steps on separate turns: the stall is one step's, not the sum", async () => {
       expect(2 * prePage.length).toBeLessThanOrEqual(MAX_INPUT_IN_FLIGHT); // both admitted at once
       const { settled, maxGapMs } = await together([
         () => htmlToMarkdown(prePage, { budgetMs: 120_000 }),
@@ -944,9 +950,15 @@ describe("htmlToMarkdown -- Turndown phase bounds", CPU_CLOCKED, () => {
   });
 
   it("stops one 8 MiB text node's escape near its budget (patch j; was: a ~1 s single replace, ~2 s at 16 MiB)", async () => {
-    const { result, ms, maxGapMs } = await timed(`<p>${"*_[]`\\".repeat((MAX_MARKDOWN_INPUT - 7) / 6)}</p>`, 250);
+    // 100 ms, not 250: the whole conversion costs 235-297 ms of this thread's
+    // CPU time, so a 250 ms budget sat on the line -- the escape finished
+    // before the deadline check on some runs and returned markdown, failing
+    // the test. At 100 ms the chunked path is stopped mid-escape every time
+    // (measured 94-110 ms), while an unchunked single replace of the same
+    // text is only checked once it has run in full (measured 1053 ms).
+    const { result, ms, maxGapMs } = await timed(`<p>${"*_[]`\\".repeat((MAX_MARKDOWN_INPUT - 7) / 6)}</p>`, 100);
     expect(result).toEqual({ error: expect.stringMatching(BUDGET_ERROR) });
-    expect(ms).toBeLessThan(250 + 1_500);
+    expect(ms).toBeLessThan(100 + 1_500);
     expect(maxGapMs).toBeLessThan(1_500);
   });
 
